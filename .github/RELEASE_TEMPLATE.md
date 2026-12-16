@@ -23,7 +23,7 @@ across your entire library.
   `AdvancedIdleIdleWhileFarmerPaused` for opting into idling during a paused farmer.
 
 **Install**: unpack `AdvancedIdle.zip` into your ASF `plugins/AdvancedIdle/` folder and
-set `"AdvancedIdleEnabled": true` in the bot config. Built against ASF 6.3.7.0. The full
+set `"AdvancedIdleEnabled": true` in the bot config. Built against ASF 7.0.0.12. The full
 configuration reference is in the README.
 
 **Full Changelog**: https://github.com/cwilliams5/ASF-AdvancedIdle/commits/0.1.0.0

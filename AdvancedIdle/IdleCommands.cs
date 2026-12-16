@@ -9,7 +9,7 @@ namespace AdvancedIdle;
 
 internal static class IdleCommands {
 	/// <summary>Returns null to decline (not our command / insufficient access - ASF convention: pretend it doesn't exist).</summary>
-	internal static async Task<string?> Handle(Bot bot, ConcurrentDictionary<string, BotIdler> idlers, EAccess access, string[] args) {
+	internal static async Task<string?> Handle(Bot bot, ConcurrentDictionary<string, BotIdler> idlers, EBotUserAccess access, string[] args) {
 		if ((args.Length == 0) || !args[0].Equals("AIDLE", StringComparison.OrdinalIgnoreCase)) {
 			return null;
 		}
@@ -18,9 +18,9 @@ internal static class IdleCommands {
 		string subcommand = args.Length > 1 ? args[1].ToUpperInvariant() : "STATUS";
 
 		switch (subcommand) {
-			case "STATUS" when access >= EAccess.FamilySharing:
+			case "STATUS" when access >= EBotUserAccess.FamilySharing:
 				return idler == null ? "AdvancedIdle: not enabled for this bot" : $"AdvancedIdle: {idler.DescribeStatus()}";
-			case "ROTATE" when access >= EAccess.Master:
+			case "ROTATE" when access >= EBotUserAccess.Master:
 				if (idler == null) {
 					return "AdvancedIdle: not enabled for this bot";
 				}
@@ -28,7 +28,7 @@ internal static class IdleCommands {
 				await idler.ForceRotation().ConfigureAwait(false);
 
 				return "AdvancedIdle: rotated";
-			case "QUARANTINE" when access >= EAccess.Master:
+			case "QUARANTINE" when access >= EBotUserAccess.Master:
 				if (idler == null) {
 					return "AdvancedIdle: not enabled for this bot";
 				}
@@ -36,7 +36,7 @@ internal static class IdleCommands {
 				IReadOnlyCollection<uint> benched = idler.QuarantinedAppIds;
 
 				return benched.Count == 0 ? "AdvancedIdle: quarantine is empty" : $"AdvancedIdle: quarantined ({benched.Count}): {string.Join(",", benched)}";
-			case "UNQUARANTINE" when access >= EAccess.Master:
+			case "UNQUARANTINE" when access >= EBotUserAccess.Master:
 				if (idler == null) {
 					return "AdvancedIdle: not enabled for this bot";
 				}
@@ -63,7 +63,7 @@ internal static class IdleCommands {
 
 				return $"AdvancedIdle: unquarantined {removed} appID(s)";
 			default:
-				return access >= EAccess.FamilySharing ? "AdvancedIdle: subcommands: status | rotate | quarantine | unquarantine <appIDs|all>" : null;
+				return access >= EBotUserAccess.FamilySharing ? "AdvancedIdle: subcommands: status | rotate | quarantine | unquarantine <appIDs|all>" : null;
 		}
 	}
 }

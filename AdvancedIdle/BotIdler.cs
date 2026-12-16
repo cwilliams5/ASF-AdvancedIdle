@@ -21,7 +21,8 @@ public sealed class BotIdler : IDisposable {
 	/// <summary>Defense-in-depth against send-echo feedback (witnessed 2026-07-10: unfiltered playing-session echoes produced a 2-second re-assert loop). Even if a new echo path appears, forced sends cannot exceed one per this floor.</summary>
 	private const uint MinSecondsBetweenForcedSends = 30;
 
-	private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(90);
+	// int-ms + token: the exact Task.Delay overload ASF itself calls, so it survives host trimming.
+	private const int FetchTimeoutMs = 90_000;
 
 	private readonly IIdleClock Clock;
 	private readonly IdleConfig Config;
@@ -213,8 +214,14 @@ public sealed class BotIdler : IDisposable {
 		// Fresh snapshot; on failure keep the stale one (selection tolerates, retry next pump).
 		// Bounded wait: SteamKit jobs can heartbeat-extend indefinitely, and an unbounded await
 		// here would hold the pump semaphore (and thus all idling) hostage to one flaky call.
+		// The timer is cancelled once the race settles, so a fast fetch leaves no 90s timer behind.
 		Task<IReadOnlyList<GameSnapshot>?> fetchTask = Steam.FetchOwnedGames();
-		Task finished = await Task.WhenAny(fetchTask, Task.Delay(FetchTimeout)).ConfigureAwait(false);
+		Task finished;
+
+		using (CancellationTokenSource timeoutCancellation = new()) {
+			finished = await Task.WhenAny(fetchTask, Task.Delay(FetchTimeoutMs, timeoutCancellation.Token)).ConfigureAwait(false);
+			await timeoutCancellation.CancelAsync().ConfigureAwait(false);
+		}
 		IReadOnlyList<GameSnapshot>? fetched = finished == fetchTask ? await fetchTask.ConfigureAwait(false) : null;
 
 		if (fetched is { Count: > 0 }) {

@@ -42,7 +42,9 @@ public sealed class AdvancedIdleHandler : ClientMsgHandler {
 			return;
 		}
 
-		ClientMsgProtobuf<CMsgClientGamesPlayed> request = new(EMsg.ClientGamesPlayedWithDataBlob);
+		// Compile-time protobuf model, exactly as upstream passes it: SteamKit2 4.0 trimming-safe
+		// serialization (pregate check_no_trim_risky_reflection).
+		ClientMsgProtobuf<CMsgClientGamesPlayed> request = new(EMsg.ClientGamesPlayedWithDataBlob, SteamKitProtobuf.Model);
 
 		if (!string.IsNullOrEmpty(gameName)) {
 			// Steam displays a custom name reliably only when sent on a clean non-playing session.

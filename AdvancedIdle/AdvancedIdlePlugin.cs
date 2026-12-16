@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Globalization;
 using System.Text;
@@ -21,7 +22,7 @@ namespace AdvancedIdle;
 #pragma warning disable CA1812 // ASF instantiates this class at runtime via MEF
 [Export(typeof(IPlugin))]
 [UsedImplicitly]
-internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModules, IBotSteamClient, IBotCardsFarmerInfo, IBotConnection, IBotCommand2 {
+internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModules, IBotSteamClient, IBotCardsFarmerInfo, IBotConnection, IBotCommand {
 	/// <summary>After a farming/occupation transition, ASF's own (clearing) games-played write goes first; we land after it (CLAUDE.md tattoo 2). ASF itself notes Steam may not respect send order, hence the margin.</summary>
 	private const int PostTransitionDelayMs = 3000;
 
@@ -35,7 +36,7 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 	public string RepositoryName => "cwilliams5/ASF-AdvancedIdle";
 	public Version Version => typeof(AdvancedIdlePlugin).Assembly.GetName().Version ?? throw new InvalidOperationException(nameof(Version));
 
-	public Task OnLoaded() {
+	public Task OnLoaded(CancellationToken cancellationToken = default) {
 		// The version handshake (SMOKE.md step 1): this line alone identifies a stale DLL.
 		// Compile-time constants, NOT attribute reflection: the trimmed win-x64 ASF host lacks
 		// the reflection-extension surface (MissingMethodException here, live smoke 2026-07-09).
@@ -46,9 +47,9 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 		return Task.CompletedTask;
 	}
 
-	public Task OnBotInit(Bot bot) => Task.CompletedTask;
+	public Task OnBotInit(Bot bot, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-	public Task OnBotDestroy(Bot bot) {
+	public Task OnBotDestroy(Bot bot, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 
 		Handlers.TryRemove(bot.BotName, out _);
@@ -61,7 +62,7 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 		return Task.CompletedTask;
 	}
 
-	public Task<IReadOnlyCollection<ClientMsgHandler>?> OnBotSteamHandlersInit(Bot bot) {
+	public Task<IReadOnlyCollection<ClientMsgHandler>?> OnBotSteamHandlersInit(Bot bot, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 
 		AdvancedIdleHandler handler = new();
@@ -70,7 +71,7 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 		return Task.FromResult<IReadOnlyCollection<ClientMsgHandler>?>([handler]);
 	}
 
-	public Task OnBotSteamCallbacksInit(Bot bot, CallbackManager callbackManager) {
+	public Task OnBotSteamCallbacksInit(Bot bot, CallbackManager callbackManager, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 		ArgumentNullException.ThrowIfNull(callbackManager);
 
@@ -81,7 +82,7 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 		return Task.CompletedTask;
 	}
 
-	public Task OnBotInitModules(Bot bot, IReadOnlyDictionary<string, JsonElement>? additionalConfigProperties = null) {
+	public Task OnBotInitModules(Bot bot, IReadOnlyDictionary<string, JsonElement>? additionalConfigProperties = null, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 
 		// Re-fires on every runtime config edit: dispose + rebuild per-bot state (SMOKE.md step 9).
@@ -113,7 +114,7 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 
 		try {
 			LogAdapter log = new(bot);
-			string statePath = Bot.GetFilePath($"{bot.BotName}_AdvancedIdle", Bot.EFileType.Database) ?? throw new InvalidOperationException(nameof(statePath));
+			string statePath = Bot.GetFilePath($"{bot.BotName}_AdvancedIdle", EBotFileType.Database) ?? throw new InvalidOperationException(nameof(statePath));
 
 			Idlers[bot.BotName] = new BotIdler(config, new BotStateAdapter(bot), new SteamActionsAdapter(bot, handler), new FileStateStore(statePath, log), log, SystemClock.Instance);
 
@@ -129,17 +130,27 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 	// Transition triggers force the re-assert: ASF's ResetGamesPlayed has just (re)written the
 	// session over us (live smoke: their GamesPlayedWhileIdle held the session for 5 minutes
 	// until the heartbeat took it back).
-	public Task OnBotFarmingStarted(Bot bot) => PumpSoon(bot, 0, "farming started");
+	public Task OnBotFarmingStarted(Bot bot, CancellationToken cancellationToken = default) => PumpSoon(bot, 0, "farming started");
 
-	public Task OnBotFarmingStopped(Bot bot) => PumpSoon(bot, PostTransitionDelayMs, "farming stopped", true);
+	public Task OnBotFarmingStopped(Bot bot, CancellationToken cancellationToken = default) => PumpSoon(bot, PostTransitionDelayMs, "farming stopped", true);
 
-	public Task OnBotFarmingFinished(Bot bot, bool farmedSomething) => PumpSoon(bot, PostTransitionDelayMs, "farming finished", true);
+	public Task OnBotFarmingFinished(Bot bot, bool farmedSomething, CancellationToken cancellationToken = default) => PumpSoon(bot, PostTransitionDelayMs, "farming finished", true);
 
-	public Task OnBotLoggedOn(Bot bot) => PumpSoon(bot, LogonSettleDelayMs, "logged on", true);
+	public Task OnBotLoggedOn(Bot bot, CancellationToken cancellationToken = default) => PumpSoon(bot, LogonSettleDelayMs, "logged on", true);
 
-	public Task OnBotDisconnected(Bot bot, EResult reason) => PumpSoon(bot, 0, "disconnected");
+	public Task OnBotDisconnected(Bot bot, EResult reason, CancellationToken cancellationToken = default) {
+		ArgumentNullException.ThrowIfNull(bot);
 
-	public async Task<string?> OnBotCommand(Bot bot, EAccess access, string message, string[] args, ulong steamID = 0) {
+		// Mirror ASF 7 (upstream 949285ff4): its playing-blocked state resets on every connect, so
+		// the FIRST PlayingSessionStateCallback of each session always runs CheckOccupationStatus,
+		// which may clear the session via ResetGamesPlayed with no plugin event. Forgetting our
+		// last-seen flag makes that same first callback re-assert our batch after it.
+		LastPlayingBlocked.TryRemove(bot.BotName, out _);
+
+		return PumpSoon(bot, 0, "disconnected");
+	}
+
+	public async Task<string?> OnBotCommand(Bot bot, EBotUserAccess access, string message, string[] args, ulong steamID = 0, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 		ArgumentNullException.ThrowIfNull(args);
 

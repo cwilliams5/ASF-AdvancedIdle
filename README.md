@@ -5,7 +5,7 @@
 [![Downloads](https://img.shields.io/github/downloads/cwilliams5/ASF-AdvancedIdle/total?logo=github&label=Downloads)](https://github.com/cwilliams5/ASF-AdvancedIdle/releases)
 [![License](https://img.shields.io/github/license/cwilliams5/ASF-AdvancedIdle?label=License)](LICENSE.txt)
 [![C#](https://img.shields.io/github/languages/top/cwilliams5/ASF-AdvancedIdle)](https://github.com/cwilliams5/ASF-AdvancedIdle/tree/main/AdvancedIdle)
-[![ASF](https://img.shields.io/badge/ASF-6.3.7.0%2B-blueviolet?logo=steam)](https://github.com/JustArchiNET/ArchiSteamFarm)
+[![ASF](https://img.shields.io/badge/ASF-7.0.0.12%2B-blueviolet?logo=steam)](https://github.com/JustArchiNET/ArchiSteamFarm)
 
 An **[ArchiSteamFarm](https://github.com/JustArchiNET/ArchiSteamFarm)** plugin that idles
 your least-played owned games whenever the bot has nothing to card-farm, re-picking the
@@ -30,8 +30,9 @@ a dynamic replacement for the static `GamesPlayedWhileIdle` list.
 
 ## Requirements
 
-- ASF V6.3.7.0 or later, **generic** flavor recommended (the standard advice for custom
-  plugins).
+- ASF V7.0.0.12 or later, **generic** flavor recommended (the standard advice for custom
+  plugins). ASF 7 changed the plugin API, so builds for ASF 6 and ASF 7 cannot be the same
+  dll: on ASF 6.x, use release 0.1.0.0.
 - The bot account must own (licenses count, F2P included) whatever it idles — guaranteed
   by construction, since candidates come from the account's own owned-games list.
 - Steam caps concurrent play at 32 appIDs (31 if you configure a custom display name).
