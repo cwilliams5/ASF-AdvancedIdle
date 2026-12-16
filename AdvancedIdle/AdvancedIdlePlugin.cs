@@ -150,11 +150,14 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 		return PumpSoon(bot, 0, "disconnected");
 	}
 
-	public async Task<string?> OnBotCommand(Bot bot, EBotUserAccess access, string message, string[] args, ulong steamID = 0, CancellationToken cancellationToken = default) {
+	// Deliberately NOT async: ASF's MEF host reads every method's attributes on this class, and
+	// the compiler-generated ones on async methods may not exist on a trimmed host
+	// (PluginLoadSurfaceTests; ASF 7 exited on load over [DebuggerStepThrough]).
+	public Task<string?> OnBotCommand(Bot bot, EBotUserAccess access, string message, string[] args, ulong steamID = 0, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 		ArgumentNullException.ThrowIfNull(args);
 
-		return await IdleCommands.Handle(bot, Idlers, access, args).ConfigureAwait(false);
+		return IdleCommands.Handle(bot, Idlers, access, args);
 	}
 
 	private static void OnPlayingSessionState(Bot bot, SteamUser.PlayingSessionStateCallback callback) {
