@@ -21,6 +21,15 @@ public sealed class BotIdler : IDisposable {
 	/// <summary>Defense-in-depth against send-echo feedback (witnessed 2026-07-10: unfiltered playing-session echoes produced a 2-second re-assert loop). Even if a new echo path appears, forced sends cannot exceed one per this floor.</summary>
 	private const uint MinSecondsBetweenForcedSends = 30;
 
+	/// <summary>
+	///     A forced re-assert inside the floor is DEFERRED to the floor's end, not dropped: ASF clears
+	///     the session in bursts, and a dropped re-assert after its last clear left the account
+	///     idling nothing until the next transition or rotation (2026-12-16 smoke). Deferred sends
+	///     are capped in a row so the floor still BREAKS an echo loop instead of pacing it; a
+	///     normal (in-window) send resets the streak.
+	/// </summary>
+	internal const uint MaxConsecutiveDeferredReasserts = 3;
+
 	// int-ms + token: the exact Task.Delay overload ASF itself calls, so it survives host trimming.
 	private const int FetchTimeoutMs = 90_000;
 
@@ -32,11 +41,14 @@ public sealed class BotIdler : IDisposable {
 	private readonly IStateStore Store;
 	private readonly SemaphoreSlim Sync = new(1, 1);
 	private readonly Timer? Heartbeat;
+	private readonly Timer? DeferredReassertTimer;
 
 	private bool AssertActive;
 	private DateTime BatchAssertedUtc = DateTime.MinValue;
 	private IReadOnlyList<uint> CurrentBatch = [];
 	private DateTime CreditStartUtc = DateTime.MinValue;
+	private uint ConsecutiveDeferredSends;
+	private string? DeferredReason;
 	private bool Disposed;
 	private DateTime LastSendUtc = DateTime.MinValue;
 	private IReadOnlyDictionary<uint, AccrualEntry> Ledger;
@@ -73,6 +85,9 @@ public sealed class BotIdler : IDisposable {
 
 		if (startHeartbeat) {
 			Heartbeat = new Timer(_ => _ = Pump("heartbeat"), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(HeartbeatMinutes));
+
+			// One-shot, armed by ArmDeferredReassert. Same constructor and Change overloads ASF uses.
+			DeferredReassertTimer = new Timer(_ => _ = Pump("deferred re-assert"), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
 		}
 	}
 
@@ -83,6 +98,7 @@ public sealed class BotIdler : IDisposable {
 
 		Disposed = true;
 		Heartbeat?.Dispose();
+		DeferredReassertTimer?.Dispose();
 		Sync.Dispose();
 	}
 
@@ -94,6 +110,8 @@ public sealed class BotIdler : IDisposable {
 
 		return $"state={decision} batch={CurrentBatch.Count} [{string.Join(",", CurrentBatch.Take(8))}{(CurrentBatch.Count > 8 ? ",..." : "")}] nextRotationIn={nextRotationMinutes:F0}m snapshotAge={snapshotAgeMinutes:F0}m library={Library.Count} quarantined={Quarantined.Count} blacklist={Config.Blacklist.Count}";
 	}
+
+	internal bool DeferredReassertPending => DeferredReason != null;
 
 	public IReadOnlyCollection<uint> QuarantinedAppIds => Quarantined.OrderBy(static appID => appID).ToArray();
 
@@ -150,6 +168,9 @@ public sealed class BotIdler : IDisposable {
 			IdleDecision decision = Decide();
 
 			if (decision != IdleDecision.Idle) {
+				// Moot once we stand down: the transition back to idle forces its own re-assert.
+				DeferredReason = null;
+
 				if (AssertActive) {
 					SettleCredit(now);
 					AssertActive = false;
@@ -177,10 +198,21 @@ public sealed class BotIdler : IDisposable {
 			// timer itself always runs, since it drives rotation timing. Forced sends respect
 			// the echo-loop floor.
 			bool heartbeatWindowElapsed = Config.HeartbeatReassert && ((now - LastSendUtc).TotalMinutes >= ReassertMinutes);
-			bool forcedOutsideFloor = forceReassert && ((now - LastSendUtc).TotalSeconds >= MinSecondsBetweenForcedSends);
+			bool floorElapsed = (now - LastSendUtc).TotalSeconds >= MinSecondsBetweenForcedSends;
+			bool forcedOutsideFloor = forceReassert && floorElapsed;
+			bool deferredDue = (DeferredReason != null) && floorElapsed;
 
-			if ((CurrentBatch.Count > 0) && (heartbeatWindowElapsed || forcedOutsideFloor)) {
+			if (CurrentBatch.Count == 0) {
+				return;
+			}
+
+			if (heartbeatWindowElapsed || forcedOutsideFloor) {
 				await Send(now, $"re-assert same batch ({reason})").ConfigureAwait(false);
+			} else if (deferredDue) {
+				string deferredFor = DeferredReason ?? reason;
+				await Send(now, $"deferred re-assert ({deferredFor})", true).ConfigureAwait(false);
+			} else if (forceReassert) {
+				ArmDeferredReassert(now, reason);
 			}
 		} catch (Exception e) {
 			// Timer callbacks discard this task - without this catch, a throw anywhere in the
@@ -265,9 +297,31 @@ public sealed class BotIdler : IDisposable {
 		Persist();
 	}
 
-	private async Task Send(DateTime now, string reason) {
+	/// <summary>A forced re-assert landed inside the echo floor: remember it and wake at the floor's end. Coalesces - one pending deferral covers a whole burst.</summary>
+	private void ArmDeferredReassert(DateTime now, string reason) {
+		if (DeferredReason != null) {
+			return;
+		}
+
+		if (ConsecutiveDeferredSends >= MaxConsecutiveDeferredReasserts) {
+			// Every recent send was itself deferred and each provoked another forced pump: that
+			// is the signature of an echo loop, so let the floor break it.
+			Log.Warn($"forced re-assert dropped: {ConsecutiveDeferredSends} deferred re-asserts in a row ({reason}) - echo-loop guard; the next real transition re-asserts");
+
+			return;
+		}
+
+		DeferredReason = reason;
+
+		TimeSpan wait = (LastSendUtc + TimeSpan.FromSeconds(MinSecondsBetweenForcedSends)) - now;
+		DeferredReassertTimer?.Change(wait > TimeSpan.Zero ? wait + TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+	}
+
+	private async Task Send(DateTime now, string reason, bool deferred = false) {
 		await Steam.PlayGames(CurrentBatch, Config.CustomGameName).ConfigureAwait(false);
 		LastSendUtc = now;
+		DeferredReason = null;
+		ConsecutiveDeferredSends = deferred ? ConsecutiveDeferredSends + 1 : 0;
 
 		if (!AssertActive) {
 			AssertActive = true;

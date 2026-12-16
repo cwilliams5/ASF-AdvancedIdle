@@ -93,6 +93,122 @@ internal sealed class BotIdlerSequenceTests {
 		Assert.AreEqual(5, steam.Sends.Count);
 	}
 
+	/// <summary>
+	///     INCIDENT (2026-12-16 live smoke, ASF 7.0.0.12): ASF re-runs its nothing-to-farm check in
+	///     bursts (license changes), and every run clears the session via ResetGamesPlayed. A
+	///     forced re-assert inside the 30s echo floor was DROPPED, so a burst whose last clear
+	///     landed inside the floor left the account idling nothing until the next transition or
+	///     rotation (live: 68s empty; replaying five days of real clears: ~15% of all hours). The
+	///     floor must DEFER, not drop - our write has to be able to land last (CLAUDE.md tattoo 2).
+	/// </summary>
+	[TestMethod]
+	public async Task SuppressedForcedReassertIsDeferredNotDropped() {
+		(FakeClock clock, FakeState state, FakeSteam steam, BotIdler idler) = NewIdlingBot();
+
+		using (idler) {
+			// The live burst: ASF clears at +0s (we re-assert), then again at +5s and +15s.
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			Assert.AreEqual(1, steam.Sends.Count, "first went-idle send");
+
+			clock.Advance(TimeSpan.FromSeconds(5));
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			clock.Advance(TimeSpan.FromSeconds(10));
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			Assert.AreEqual(1, steam.Sends.Count, "inside the floor: still rate-limited");
+			Assert.IsTrue(idler.DeferredReassertPending, "a suppressed forced re-assert must be remembered, not dropped");
+
+			// A non-forced pump (the deferral timer, or the heartbeat) before the floor ends: wait.
+			clock.Advance(TimeSpan.FromSeconds(10));
+			await idler.Pump("deferred re-assert").ConfigureAwait(false);
+			Assert.AreEqual(1, steam.Sends.Count);
+
+			// Floor over: the deferred re-assert lands, after ASF's last clear.
+			clock.Advance(TimeSpan.FromSeconds(6));
+			await idler.Pump("deferred re-assert").ConfigureAwait(false);
+			Assert.AreEqual(2, steam.Sends.Count, "deferred re-assert must land once the floor has passed");
+			Assert.IsFalse(idler.DeferredReassertPending);
+
+			// Consumed: a later non-forced pump sends nothing more.
+			clock.Advance(TimeSpan.FromSeconds(40));
+			await idler.Pump("heartbeat").ConfigureAwait(false);
+			Assert.AreEqual(2, steam.Sends.Count);
+		}
+
+		_ = state;
+	}
+
+	/// <summary>
+	///     The floor's job is breaking send-echo loops (2026-07-10: a 2-second loop), and a naive
+	///     deferral would turn a broken loop into a 30-second one - friend-visible when a custom
+	///     name is set. Deferred sends are capped in a row; an echo of a deferred send past the cap
+	///     is dropped, and only a real (out-of-floor) transition re-arms deferral.
+	/// </summary>
+	[TestMethod]
+	public async Task DeferralCapBreaksASelfSustainingEchoLoop() {
+		(FakeClock clock, _, FakeSteam steam, BotIdler idler) = NewIdlingBot();
+
+		using (idler) {
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			Assert.AreEqual(1, steam.Sends.Count);
+
+			// Simulated echo path: every SEND provokes a forced pump 2s later (an echo only ever
+			// follows a real send), and the deferral timer wakes the idler at the floor's end.
+			int echoedSends = 0;
+
+			for (int round = 0; round < 10; round++) {
+				clock.Advance(TimeSpan.FromSeconds(2));
+
+				if (steam.Sends.Count > echoedSends) {
+					echoedSends = steam.Sends.Count;
+					await idler.Pump("echo", forceReassert: true).ConfigureAwait(false);
+				}
+
+				clock.Advance(TimeSpan.FromSeconds(29));
+				await idler.Pump("deferred re-assert").ConfigureAwait(false);
+			}
+
+			Assert.AreEqual((int) (1 + BotIdler.MaxConsecutiveDeferredReasserts), steam.Sends.Count, "the loop must die after the deferral cap");
+			Assert.IsFalse(idler.DeferredReassertPending);
+
+			// A real transition outside the floor sends normally and re-arms deferral.
+			clock.Advance(TimeSpan.FromMinutes(5));
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			Assert.AreEqual((int) (2 + BotIdler.MaxConsecutiveDeferredReasserts), steam.Sends.Count);
+
+			clock.Advance(TimeSpan.FromSeconds(5));
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			Assert.IsTrue(idler.DeferredReassertPending, "a normal send resets the deferral streak");
+		}
+	}
+
+	[TestMethod]
+	public async Task StandingDownCancelsAPendingDeferral() {
+		(FakeClock clock, FakeState state, FakeSteam steam, BotIdler idler) = NewIdlingBot();
+
+		using (idler) {
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			clock.Advance(TimeSpan.FromSeconds(5));
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			Assert.IsTrue(idler.DeferredReassertPending);
+
+			// Farming starts before the deferral fires: card farming has absolute priority.
+			state.Farming = true;
+			clock.Advance(TimeSpan.FromSeconds(30));
+			await idler.Pump("deferred re-assert").ConfigureAwait(false);
+			Assert.AreEqual(1, steam.Sends.Count, "never paint over the farmer");
+			Assert.IsFalse(idler.DeferredReassertPending);
+		}
+	}
+
+	private static (FakeClock Clock, FakeState State, FakeSteam Steam, BotIdler Idler) NewIdlingBot() {
+		FakeClock clock = new() { UtcNow = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+		FakeState state = new() { Connected = true, Farming = false, FarmerPaused = false, PlayingPossible = true };
+		FakeSteam steam = new() { Library = [new GameSnapshot(1, "a", 0), new GameSnapshot(2, "b", 10), new GameSnapshot(3, "c", 20)] };
+		IdleConfig config = IdleConfig.Default with { Enabled = true, BatchSize = 2, RotationMinutes = 60 };
+
+		return (clock, state, steam, new BotIdler(config, state, steam, new MemoryStore(), new ListLog(), clock, startHeartbeat: false));
+	}
+
 	private sealed class FakeClock : IIdleClock {
 		public DateTime UtcNow { get; set; }
 

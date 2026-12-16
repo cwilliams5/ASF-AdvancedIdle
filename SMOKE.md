@@ -8,7 +8,10 @@ part can be pushed down into a check or unit test.
 1. **Handshake.** Deploy the freshly built plugin, start ASF. The load line reports
    plugin name + version + git sha + the ASF version it was compiled against, and the sha
    matches `git describe` of the working tree. (Kills the stale-DLL class — if this line
-   is wrong, STOP; everything after it tests the wrong binary.)
+   is wrong, STOP; everything after it tests the wrong binary.) Then confirm ASF is
+   **still running** ~20s later: a plugin that fails to compose makes ASF exit with code 1
+   and every bot goes down with it (witnessed 2026-12-16 on the ASF 7 port: a trimmed-host
+   `TypeLoadException` on a compiler attribute; now pinned by `PluginLoadSurfaceTests`).
 2. **Went-idle assertion.** With no cards to farm, logs show a batch of N appIDs sent
    within ~30s of logon. Steam profile (web, incognito) shows the account in-game.
 3. **Batch composition.** `!aidle status` lists N games; spot-check two against the
