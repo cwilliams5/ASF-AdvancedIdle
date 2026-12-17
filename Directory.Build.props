@@ -6,7 +6,7 @@
 		     Surfaced in the OnLoaded handshake line (SMOKE.md step 1). -->
 		<AsfBuiltAgainstVersion>$(Version)</AsfBuiltAgainstVersion>
 		<PluginName>AdvancedIdle</PluginName>
-		<Version>0.2.0.0</Version>
+		<Version>0.2.1.0</Version>
 	</PropertyGroup>
 
 	<PropertyGroup>
