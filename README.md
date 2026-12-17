@@ -22,8 +22,9 @@ a dynamic replacement for the static `GamesPlayedWhileIdle` list.
   raises the whole library's floor evenly.
 - **Yields to real play.** When you start a game on your own machine, Steam blocks the
   bot session and the plugin waits; when you stop, it resumes automatically.
-- **Respects your commands.** If you `!pause` or `!play` something manually, the plugin
-  stands down until the farmer is unpaused.
+- **Respects your commands.** If you `!play` something manually, the plugin stands down
+  and never paints over it until the farmer is unpaused. A `!pause` stops it re-asserting
+  too, but its current batch keeps playing (see [Known limitations](#known-limitations)).
 - **Quarantine.** Titles that provably never accrue playtime are automatically benched so
   they stop occupying batch slots (with an anomaly guard so laggy Steam playtime data
   can't mass-quarantine a healthy batch). Inspect/clear via bot commands.
@@ -42,6 +43,13 @@ a dynamic replacement for the static `GamesPlayedWhileIdle` list.
 1. Download `AdvancedIdle.zip` from the releases page.
 2. Extract into your ASF `plugins/AdvancedIdle/` directory.
 3. Add configuration to your bot's config file (below), then restart ASF.
+
+> **Keep every plugin in its own folder.** A plugin unpacked directly into `plugins/`
+> (for example a loose `plugins/SomePlugin.dll`) makes ASF's updater treat the whole
+> `plugins/` directory as that plugin's own, and its next self-update deletes every other
+> plugin in there, AdvancedIdle included. Use `plugins/AdvancedIdle/`,
+> `plugins/SomePlugin/` and so on. If AdvancedIdle silently stops working after another
+> plugin updates, check that its folder still contains `AdvancedIdle.dll`.
 
 ## Configuration
 
@@ -68,6 +76,21 @@ Per-bot properties, added to the bot's `.json` config (defaults shown):
 | `!aidle rotate` | Master | Force a re-pick now. |
 | `!aidle quarantine` | Master | List quarantined appIDs. |
 | `!aidle unquarantine <appIDs>` | Master | Clear entries from the quarantine. |
+
+## Known limitations
+
+- **`!pause` leaves the current batch playing.** ASF gives plugins no signal when the
+  farmer is paused while idle. The plugin stops re-asserting, but whatever it last sent
+  stays on the session until the next farming or occupation change. ASF's own
+  `GamesPlayedWhileIdle` behaves the same way on a `!pause`. To stop idling right away,
+  send `!pause` and then `!reset`: the session clears and the farmer stays paused.
+  `!resume` brings everything back.
+- **`!pause~` does not free your library for family sharing.** ASF's own
+  `GamesPlayedWhileIdle` stops on a temporary pause so a family-sharing borrower can
+  play. ASF keeps the kind of pause private, so AdvancedIdle can't tell `!pause~` from
+  `!pause` (or from the pause inside `!play`, which it must never clear). If you lend
+  your library, use `!pause` then `!reset` instead, and `!resume` when the borrower is
+  done.
 
 ## Building
 
