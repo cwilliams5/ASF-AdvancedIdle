@@ -65,7 +65,7 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 	public Task<IReadOnlyCollection<ClientMsgHandler>?> OnBotSteamHandlersInit(Bot bot, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(bot);
 
-		AdvancedIdleHandler handler = new();
+		AdvancedIdleHandler handler = new(message => bot.ArchiLogger.LogGenericWarning($"AdvancedIdle: {message}"));
 		Handlers[bot.BotName] = handler;
 
 		return Task.FromResult<IReadOnlyCollection<ClientMsgHandler>?>([handler]);
@@ -86,7 +86,11 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 		ArgumentNullException.ThrowIfNull(bot);
 
 		// Re-fires on every runtime config edit: dispose + rebuild per-bot state (SMOKE.md step 9).
+		// The old idler's library snapshot is carried over (BotIdler: post-restart slow window).
+		LibrarySnapshot? carriedLibrary = null;
+
 		if (Idlers.TryRemove(bot.BotName, out BotIdler? existing)) {
+			carriedLibrary = existing.CurrentLibrary;
 			existing.Dispose();
 		}
 
@@ -116,7 +120,7 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 			LogAdapter log = new(bot);
 			string statePath = Bot.GetFilePath($"{bot.BotName}_AdvancedIdle", EBotFileType.Database) ?? throw new InvalidOperationException(nameof(statePath));
 
-			Idlers[bot.BotName] = new BotIdler(config, new BotStateAdapter(bot), new SteamActionsAdapter(bot, handler), new FileStateStore(statePath, log), log, SystemClock.Instance);
+			Idlers[bot.BotName] = new BotIdler(config, new BotStateAdapter(bot), new SteamActionsAdapter(bot, handler), new FileStateStore(statePath, log), log, SystemClock.Instance, carriedLibrary: carriedLibrary);
 
 			bot.ArchiLogger.LogGenericInfo($"AdvancedIdle enabled: batch={config.EffectiveBatchSize} rotation={config.RotationMinutes}m blacklist={config.Blacklist.Count} quarantine={(config.QuarantineEnabled ? "on" : "off")}");
 		} catch (Exception e) {

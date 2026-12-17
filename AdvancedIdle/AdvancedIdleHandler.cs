@@ -15,7 +15,7 @@ namespace AdvancedIdle;
 ///     Actions.Play would permanently pause the farmer. Send-only; callbacks are subscribed via
 ///     the CallbackManager in the plugin.
 /// </summary>
-public sealed class AdvancedIdleHandler : ClientMsgHandler {
+public sealed class AdvancedIdleHandler(Action<string>? warn = null) : ClientMsgHandler {
 	/// <summary>ASF waits Bot.CallbackSleep (internal) before the named send; we mirror the intent with our own constant.</summary>
 	private const int CustomNameCleanSessionDelayMs = 2000;
 
@@ -102,6 +102,8 @@ public sealed class AdvancedIdleHandler : ClientMsgHandler {
 		}
 
 		if (playerService == null) {
+			warn?.Invoke("owned-games request not sent: SteamUnifiedMessages handler unavailable");
+
 			return null;
 		}
 
@@ -114,14 +116,20 @@ public sealed class AdvancedIdleHandler : ClientMsgHandler {
 		};
 
 		SteamUnifiedMessages.ServiceMethodResponse<CPlayer_GetOwnedGames_Response> response;
+		DateTime started = DateTime.UtcNow;
 
 		try {
 			response = await playerService.GetOwnedGames(request).ToLongRunningTask().ConfigureAwait(false);
-		} catch (Exception) {
+		} catch (Exception e) {
+			// Swallowing this silently cost the 2026-12-16 reload diagnosis: say why and how long.
+			warn?.Invoke($"owned-games request failed after {(DateTime.UtcNow - started).TotalSeconds:F0}s: {e.GetType().FullName}: {e.Message}");
+
 			return null;
 		}
 
 		if (response.Result != EResult.OK) {
+			warn?.Invoke($"owned-games request answered {response.Result} after {(DateTime.UtcNow - started).TotalSeconds:F0}s");
+
 			return null;
 		}
 

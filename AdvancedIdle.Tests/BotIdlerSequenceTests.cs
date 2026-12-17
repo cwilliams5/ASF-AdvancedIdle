@@ -181,6 +181,44 @@ internal sealed class BotIdlerSequenceTests {
 		}
 	}
 
+	/// <summary>
+	///     INCIDENT (2026-12-16 smoke, config reload on ASF 7.0.0.12): ASF restarts the bot on a
+	///     bot-config edit and the plugin rebuilds its idler with an empty library. Steam left
+	///     the owned-games request unanswered for ~60s twice in a row right after that restart,
+	///     so the account idled NOTHING for ~2.5 minutes. The previous idler's snapshot is
+	///     carried into the rebuilt one: it idles immediately and refreshes at the next
+	///     rotation, staying off Steam during that slow window.
+	/// </summary>
+	[TestMethod]
+	public async Task RebuiltIdlerIdlesFromCarriedSnapshotWithoutFetching() {
+		(FakeClock clock, FakeState state, FakeSteam steam, BotIdler first) = NewIdlingBot();
+		LibrarySnapshot? carried;
+
+		using (first) {
+			await first.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			Assert.AreEqual(1, steam.FetchCount);
+			carried = first.CurrentLibrary;
+		}
+
+		Assert.IsNotNull(carried, "an idler that has fetched must be able to hand its snapshot on");
+
+		// Config reload: a new idler on the same bot, while Steam fails every owned-games request.
+		clock.Advance(TimeSpan.FromMinutes(12));
+		FakeSteam slowSteam = new() { Library = steam.Library, FailFetches = true };
+		IdleConfig config = IdleConfig.Default with { Enabled = true, BatchSize = 2, RotationMinutes = 60 };
+
+		using BotIdler rebuilt = new(config, state, slowSteam, new MemoryStore(), new ListLog(), clock, startHeartbeat: false, carriedLibrary: carried);
+
+		await rebuilt.Pump("account freed", forceReassert: true).ConfigureAwait(false);
+		Assert.AreEqual(1, slowSteam.Sends.Count, "the rebuilt idler must idle at once from the carried snapshot");
+		Assert.AreEqual(0, slowSteam.FetchCount, "and must not hit Steam in its post-restart slow window");
+
+		// The next rotation refreshes from Steam as usual.
+		clock.Advance(TimeSpan.FromMinutes(61));
+		await rebuilt.Pump("heartbeat").ConfigureAwait(false);
+		Assert.AreEqual(1, slowSteam.FetchCount, "the carried snapshot is used once, then rotations fetch again");
+	}
+
 	[TestMethod]
 	public async Task StandingDownCancelsAPendingDeferral() {
 		(FakeClock clock, FakeState state, FakeSteam steam, BotIdler idler) = NewIdlingBot();
@@ -232,7 +270,14 @@ internal sealed class BotIdlerSequenceTests {
 			return Task.CompletedTask;
 		}
 
-		public Task<IReadOnlyList<GameSnapshot>?> FetchOwnedGames() => Task.FromResult<IReadOnlyList<GameSnapshot>?>(Library);
+		public int FetchCount { get; private set; }
+		public bool FailFetches { get; set; }
+
+		public Task<IReadOnlyList<GameSnapshot>?> FetchOwnedGames() {
+			FetchCount++;
+
+			return Task.FromResult<IReadOnlyList<GameSnapshot>?>(FailFetches ? null : Library);
+		}
 	}
 
 	private sealed class MemoryStore : IStateStore {

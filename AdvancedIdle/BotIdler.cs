@@ -57,8 +57,9 @@ public sealed class BotIdler : IDisposable {
 	private HashSet<uint> Quarantined;
 	private DateTime SnapshotUtc = DateTime.MinValue;
 	private uint TenureCreditedMinutes;
+	private bool UseCarriedLibraryOnce;
 
-	public BotIdler(IdleConfig config, IBotStateView state, IIdleSteamActions steam, IStateStore store, IIdleLog log, IIdleClock clock, bool startHeartbeat = true) {
+	public BotIdler(IdleConfig config, IBotStateView state, IIdleSteamActions steam, IStateStore store, IIdleLog log, IIdleClock clock, bool startHeartbeat = true, LibrarySnapshot? carriedLibrary = null) {
 		Config = config ?? throw new ArgumentNullException(nameof(config));
 		State = state ?? throw new ArgumentNullException(nameof(state));
 		Steam = steam ?? throw new ArgumentNullException(nameof(steam));
@@ -82,6 +83,13 @@ public sealed class BotIdler : IDisposable {
 		Quarantined = persisted.Quarantined;
 		Observations = persisted.Observations;
 		Ledger = persisted.Ledger;
+
+		// Config reload: start from the previous idler's snapshot instead of an empty library.
+		if (carriedLibrary is { Games.Count: > 0 }) {
+			Library = carriedLibrary.Games;
+			SnapshotUtc = carriedLibrary.TakenUtc;
+			UseCarriedLibraryOnce = true;
+		}
 
 		if (startHeartbeat) {
 			Heartbeat = new Timer(_ => _ = Pump("heartbeat"), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(HeartbeatMinutes));
@@ -112,6 +120,9 @@ public sealed class BotIdler : IDisposable {
 	}
 
 	internal bool DeferredReassertPending => DeferredReason != null;
+
+	/// <summary>The last successful owned-games fetch, for the idler that replaces this one on a config reload.</summary>
+	public LibrarySnapshot? CurrentLibrary => Library.Count > 0 ? new LibrarySnapshot(Library, SnapshotUtc) : null;
 
 	public IReadOnlyCollection<uint> QuarantinedAppIds => Quarantined.OrderBy(static appID => appID).ToArray();
 
@@ -243,25 +254,14 @@ public sealed class BotIdler : IDisposable {
 
 		TenureCreditedMinutes = 0;
 
-		// Fresh snapshot; on failure keep the stale one (selection tolerates, retry next pump).
-		// Bounded wait: SteamKit jobs can heartbeat-extend indefinitely, and an unbounded await
-		// here would hold the pump semaphore (and thus all idling) hostage to one flaky call.
-		// The timer is cancelled once the race settles, so a fast fetch leaves no 90s timer behind.
-		Task<IReadOnlyList<GameSnapshot>?> fetchTask = Steam.FetchOwnedGames();
-		Task finished;
-
-		using (CancellationTokenSource timeoutCancellation = new()) {
-			finished = await Task.WhenAny(fetchTask, Task.Delay(FetchTimeoutMs, timeoutCancellation.Token)).ConfigureAwait(false);
-			await timeoutCancellation.CancelAsync().ConfigureAwait(false);
-		}
-		IReadOnlyList<GameSnapshot>? fetched = finished == fetchTask ? await fetchTask.ConfigureAwait(false) : null;
-
-		if (fetched is { Count: > 0 }) {
-			Library = fetched;
-			SnapshotUtc = now;
-			Ledger = Accrual.Reconcile(Ledger, BuildReported());
+		if (UseCarriedLibraryOnce) {
+			// First rotation after a config reload: the bot was just restarted, and Steam has
+			// been seen leaving owned-games requests unanswered for minutes right after that
+			// (2026-12-16 smoke). Idle now from the carried snapshot; the next rotation fetches.
+			UseCarriedLibraryOnce = false;
+			Log.Info($"using the library snapshot carried over from before the reload ({(now - SnapshotUtc).TotalMinutes:F0}m old); next refresh at the next rotation");
 		} else {
-			Log.Warn(finished == fetchTask ? "owned-games fetch failed, using previous snapshot" : "owned-games fetch timed out, using previous snapshot");
+			await RefreshLibrary(now).ConfigureAwait(false);
 		}
 
 		if (Library.Count == 0) {
@@ -295,6 +295,31 @@ public sealed class BotIdler : IDisposable {
 
 		await Send(now, $"rotation ({reason})").ConfigureAwait(false);
 		Persist();
+	}
+
+	/// <summary>Fresh snapshot; on failure keep the stale one (selection tolerates, retry next pump).</summary>
+	private async Task RefreshLibrary(DateTime now) {
+		// Bounded wait: SteamKit jobs can heartbeat-extend indefinitely, and an unbounded await
+		// here would hold the pump semaphore (and thus all idling) hostage to one flaky call.
+		// The timer is cancelled once the race settles, so a fast fetch leaves no 90s timer behind.
+		Task<IReadOnlyList<GameSnapshot>?> fetchTask = Steam.FetchOwnedGames();
+		Task finished;
+
+		using (CancellationTokenSource timeoutCancellation = new()) {
+			finished = await Task.WhenAny(fetchTask, Task.Delay(FetchTimeoutMs, timeoutCancellation.Token)).ConfigureAwait(false);
+			await timeoutCancellation.CancelAsync().ConfigureAwait(false);
+		}
+
+		IReadOnlyList<GameSnapshot>? fetched = finished == fetchTask ? await fetchTask.ConfigureAwait(false) : null;
+
+		if (fetched is { Count: > 0 }) {
+			Library = fetched;
+			SnapshotUtc = now;
+			Ledger = Accrual.Reconcile(Ledger, BuildReported());
+		} else {
+			// The handler logs the underlying reason (exception or EResult) itself.
+			Log.Warn(finished == fetchTask ? "owned-games fetch failed, using previous snapshot" : "owned-games fetch timed out, using previous snapshot");
+		}
 	}
 
 	/// <summary>A forced re-assert landed inside the echo floor: remember it and wake at the floor's end. Coalesces - one pending deferral covers a whole burst.</summary>
