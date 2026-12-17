@@ -162,8 +162,11 @@ public sealed class BotIdler : IDisposable {
 	///     account freed, logon): ASF's own ResetGamesPlayed has just overwritten the session
 	///     (live smoke: their GamesPlayedWhileIdle held for 5 minutes until the heartbeat), so
 	///     the re-assert must not wait for the heartbeat window.
+	///     <paramref name="asfWroteBeforeUtc" /> is passed only by farming events: the moment the
+	///     event fired, before which ASF's own write is known to have completed (upstream A1).
 	/// </summary>
-	public async Task Pump(string reason, bool forceReassert = false) {
+	public async Task Pump(string reason, bool forceReassert = false, DateTime? asfWroteBeforeUtc = null) {
+
 		if (Disposed) {
 			return;
 		}
@@ -210,7 +213,14 @@ public sealed class BotIdler : IDisposable {
 			// the echo-loop floor.
 			bool heartbeatWindowElapsed = Config.HeartbeatReassert && ((now - LastSendUtc).TotalMinutes >= ReassertMinutes);
 			bool floorElapsed = (now - LastSendUtc).TotalSeconds >= MinSecondsBetweenForcedSends;
-			bool forcedOutsideFloor = forceReassert && floorElapsed;
+
+			// Upstream A1: for farming events, ASF's games-played write completes BEFORE the event
+			// fires. A send that began after the event therefore already landed after that write,
+			// so a second event from the same clear (OnFarmingFinished runs OnFarmingStopped first)
+			// needs no re-assert: answering it doubled friend-visible stop/start flicker (2026-12-16).
+			bool coveredBySend = asfWroteBeforeUtc.HasValue && (LastSendUtc >= asfWroteBeforeUtc.Value);
+			bool forced = forceReassert && !coveredBySend;
+			bool forcedOutsideFloor = forced && floorElapsed;
 			bool deferredDue = (DeferredReason != null) && floorElapsed;
 
 			if (CurrentBatch.Count == 0) {
@@ -222,7 +232,7 @@ public sealed class BotIdler : IDisposable {
 			} else if (deferredDue) {
 				string deferredFor = DeferredReason ?? reason;
 				await Send(now, $"deferred re-assert ({deferredFor})", true).ConfigureAwait(false);
-			} else if (forceReassert) {
+			} else if (forced) {
 				ArmDeferredReassert(now, reason);
 			}
 		} catch (Exception e) {

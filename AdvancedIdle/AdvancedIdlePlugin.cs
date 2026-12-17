@@ -136,9 +136,9 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 	// until the heartbeat took it back).
 	public Task OnBotFarmingStarted(Bot bot, CancellationToken cancellationToken = default) => PumpSoon(bot, 0, "farming started");
 
-	public Task OnBotFarmingStopped(Bot bot, CancellationToken cancellationToken = default) => PumpSoon(bot, PostTransitionDelayMs, "farming stopped", true);
+	public Task OnBotFarmingStopped(Bot bot, CancellationToken cancellationToken = default) => PumpSoon(bot, PostTransitionDelayMs, "farming stopped", true, true);
 
-	public Task OnBotFarmingFinished(Bot bot, bool farmedSomething, CancellationToken cancellationToken = default) => PumpSoon(bot, PostTransitionDelayMs, "farming finished", true);
+	public Task OnBotFarmingFinished(Bot bot, bool farmedSomething, CancellationToken cancellationToken = default) => PumpSoon(bot, PostTransitionDelayMs, "farming finished", true, true);
 
 	public Task OnBotLoggedOn(Bot bot, CancellationToken cancellationToken = default) => PumpSoon(bot, LogonSettleDelayMs, "logged on", true);
 
@@ -184,16 +184,20 @@ internal sealed class AdvancedIdlePlugin : IGitHubPluginUpdates, IBot, IBotModul
 		PumpSoon(bot, PostTransitionDelayMs, blocked ? "account blocked" : "account freed", !blocked);
 	}
 
-	private static Task PumpSoon(Bot bot, int delayMs, string reason, bool forceReassert = false) {
+	/// <param name="asfWroteFirst">Only for farming events: ASF's own games-played write completed before the event fired (upstream A1), so the fire time lets the idler skip a re-assert that a later send already covers.</param>
+	private static Task PumpSoon(Bot bot, int delayMs, string reason, bool forceReassert = false, bool asfWroteFirst = false) {
 		ArgumentNullException.ThrowIfNull(bot);
 
 		if (Idlers.TryGetValue(bot.BotName, out BotIdler? idler)) {
+			// Captured at event time, before the settle delay, on the idler's own clock.
+			DateTime? asfWroteBeforeUtc = asfWroteFirst ? SystemClock.Instance.UtcNow : null;
+
 			Utilities.InBackground(async () => {
 					if (delayMs > 0) {
 						await Task.Delay(delayMs).ConfigureAwait(false);
 					}
 
-					await idler.Pump(reason, forceReassert).ConfigureAwait(false);
+					await idler.Pump(reason, forceReassert, asfWroteBeforeUtc).ConfigureAwait(false);
 				}
 			);
 		}

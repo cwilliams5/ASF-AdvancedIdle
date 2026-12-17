@@ -219,6 +219,42 @@ internal sealed class BotIdlerSequenceTests {
 		Assert.AreEqual(1, slowSteam.FetchCount, "the carried snapshot is used once, then rotations fetch again");
 	}
 
+	/// <summary>
+	///     INCIDENT (2026-12-16, 3-hour soak of the deferral fix): ASF announces ONE clear with two
+	///     plugin events (OnFarmingFinished runs OnFarmingStopped first), so every clear cost two
+	///     sends - the second one deferred 31s later - doubling friend-visible stop/start flicker
+	///     with a custom name. Upstream A1: ASF's games-played write completes BEFORE a farming
+	///     event fires. A send that started after the event therefore already landed after the
+	///     write; a later event from the same clear is covered. A genuinely new clear fires after
+	///     our send, so it still defers.
+	/// </summary>
+	[TestMethod]
+	public async Task OneAsfClearReportedByTwoFarmingEventsCostsOneSend() {
+		(FakeClock clock, _, FakeSteam steam, BotIdler idler) = NewIdlingBot();
+
+		using (idler) {
+			await idler.Pump("farming finished", forceReassert: true).ConfigureAwait(false);
+			Assert.AreEqual(1, steam.Sends.Count);
+
+			// One ASF clear at T, reported as "farming stopped" then "farming finished"; both
+			// pumps run 3s later (PostTransitionDelayMs).
+			clock.Advance(TimeSpan.FromMinutes(10));
+			DateTime clearedAt = clock.UtcNow;
+			clock.Advance(TimeSpan.FromSeconds(3));
+			await idler.Pump("farming stopped", forceReassert: true, asfWroteBeforeUtc: clearedAt).ConfigureAwait(false);
+			await idler.Pump("farming finished", forceReassert: true, asfWroteBeforeUtc: clearedAt).ConfigureAwait(false);
+			Assert.AreEqual(2, steam.Sends.Count, "one clear, one re-assert");
+			Assert.IsFalse(idler.DeferredReassertPending, "the second event of the same clear is already covered");
+
+			// A NEW clear 10s later fired after our send: not covered, so it still defers.
+			clock.Advance(TimeSpan.FromSeconds(7));
+			DateTime secondClear = clock.UtcNow;
+			clock.Advance(TimeSpan.FromSeconds(3));
+			await idler.Pump("farming finished", forceReassert: true, asfWroteBeforeUtc: secondClear).ConfigureAwait(false);
+			Assert.IsTrue(idler.DeferredReassertPending, "a clear after our send must still be answered");
+		}
+	}
+
 	[TestMethod]
 	public async Task StandingDownCancelsAPendingDeferral() {
 		(FakeClock clock, FakeState state, FakeSteam steam, BotIdler idler) = NewIdlingBot();
