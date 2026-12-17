@@ -147,6 +147,11 @@ post-block debounce instead of reusing ASF's.
 
 ## Re-pin protocol (when the pregate check fires on an ASF bump)
 
+Early warning: `.github/workflows/upstream-canary.yml` runs daily. When a stable ASF release
+newer than the pin exists, it runs the full gate against that release in a scratch checkout
+and commits nothing. A red canary means start here. A re-pin moves the submodule commit AND
+the `branch =` label in `.gitmodules` together; the label alone means nothing.
+
 1. `git -C ArchiSteamFarm diff <old-tag> <new-tag> -- <cited file>` for the failing assertion.
 2. Understand the upstream change; adapt our code (handler/orchestrator) first.
 3. Update the assertion or A4 hash in the same commit; the commit message names the

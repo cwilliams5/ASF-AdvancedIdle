@@ -33,9 +33,11 @@ personal data, no machine-specific paths, placeholder identities in examples.
 Our correctness rests on hand-verified ASF behaviors (event ordering, the
 went-idle signal, the 32-game cap, the PlayGames wire shape). Those facts are
 pinned by `pregate/check_upstream_assumptions.ps1` and mapped to source in
-`docs/upstream-notes.md`. When an ASF submodule bump fires that check: re-read
-the cited upstream source, adapt OUR code first, and only then update the
-check/pin — in the same commit, naming the upstream change.
+`docs/upstream-notes.md`. The daily `upstream-canary` workflow runs the gate
+against the latest stable ASF release; a red canary is the signal to re-pin.
+When an ASF submodule bump fires that check: re-read the cited upstream source,
+adapt OUR code first, and only then update the check/pin — in the same commit,
+naming the upstream change.
 
 Config keys exist only as rows in the settings registry (`Config.cs`); the
 parser, defaults, and the README configuration section all derive from the rows.

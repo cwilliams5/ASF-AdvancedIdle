@@ -1,0 +1,92 @@
+# Upstream canary: does the latest STABLE ArchiSteamFarm release still pass OUR gate?
+#
+# INCIDENT: ASF auto-updates live installs. From 2026-07 to 2026-12 our pin sat at 6.3.7.0
+# while installs moved to ASF 7.0 (a plugin-API break), and nothing noticed. The plugin
+# template's "bump ASF reference" workflow this replaces only rewrote the `branch =` label in
+# .gitmodules: it made the repo look current without ever building against the new ASF.
+#
+# This job commits NOTHING. When a stable ASF release newer than our pin exists, it checks that
+# release out in the runner's scratch copy of the submodule and runs the full gate
+# (test-all.ps1: build -> pregate -> tests). A RED run means ASF moved in a way that needs a
+# port: follow the re-pin protocol in docs/upstream-notes.md. GitHub emails a failed scheduled
+# run to whoever last edited the schedule below. A green run that reports "behind" in its
+# summary is still worth a deliberate re-pin when convenient.
+name: Plugin-upstream-canary
+
+on:
+  schedule:
+  - cron: '17 1 * * *'
+
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run the gate against the latest stable ASF even when the pin already matches it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      with:
+        show-progress: false
+        submodules: recursive
+
+    - name: Compare our ASF pin with the latest stable ASF release
+      id: versions
+      env:
+        FORCE: ${{ inputs.force }}
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        latest="$(gh release view --repo JustArchiNET/ArchiSteamFarm --json tagName --jq .tagName)"
+        # Annotated tags list the tag object first; the peeled ^{} line is the commit we pin.
+        latest_commit="$(git ls-remote https://github.com/JustArchiNET/ArchiSteamFarm.git "refs/tags/${latest}" "refs/tags/${latest}^{}" | awk -v t="refs/tags/${latest}" '$2 == t "^{}" { peeled = $1 } $2 == t { tagged = $1 } END { print (peeled != "" ? peeled : tagged) }')"
+        pinned_commit="$(git -C ArchiSteamFarm rev-parse HEAD)"
+        pinned_label="$(git config -f .gitmodules submodule.ArchiSteamFarm.branch)"
+
+        echo "latest=${latest}" >> "$GITHUB_OUTPUT"
+
+        if [ "$latest_commit" = "$pinned_commit" ] && [ "${FORCE:-false}" != "true" ]; then
+            echo "behind=false" >> "$GITHUB_OUTPUT"
+            echo "Pinned ASF (${pinned_label}) is the latest stable release (${latest}). Nothing to check." >> "$GITHUB_STEP_SUMMARY"
+        else
+            echo "behind=true" >> "$GITHUB_OUTPUT"
+            echo "Pinned ASF is ${pinned_label} (${pinned_commit}); latest stable is ${latest} (${latest_commit}). Running the gate against ${latest}." >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Check out the latest ASF release in the scratch submodule
+      id: asf
+      if: steps.versions.outputs.behind == 'true'
+      env:
+        LATEST: ${{ steps.versions.outputs.latest }}
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        git -C ArchiSteamFarm fetch --depth 1 origin "refs/tags/${LATEST}:refs/tags/${LATEST}"
+        git -C ArchiSteamFarm checkout --quiet "${LATEST}"
+        git -C ArchiSteamFarm submodule update --init --recursive --depth 1
+
+        # Build with the SDK that ASF release itself is built with.
+        sdk="$(grep -m 1 -oE 'DOTNET_SDK_VERSION: *[0-9.]+' ArchiSteamFarm/.github/workflows/ci.yml | grep -oE '[0-9.]+$')"
+        echo "sdk=${sdk}" >> "$GITHUB_OUTPUT"
+
+    - name: Setup .NET Core
+      if: steps.versions.outputs.behind == 'true'
+      uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+      with:
+        dotnet-version: ${{ steps.asf.outputs.sdk }}
+
+    - name: Run our gate against the latest ASF release
+      if: steps.versions.outputs.behind == 'true'
+      shell: pwsh
+      run: ./test-all.ps1
