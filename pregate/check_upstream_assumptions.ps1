@@ -1,5 +1,6 @@
 # INCIDENT: this plugin's design rests on ASF behaviors that were verified BY HAND against
-# ASF 6.3.7.0 during the 2026-07-09 research pass (map: docs/upstream-notes.md). The
+# ASF 6.3.7.0 during the 2026-07-09 research pass, re-verified against ASF 7.0.0.12 on
+# 2026-12-16 (map: docs/upstream-notes.md). The
 # compiler only catches signature drift; it cannot catch event reordering or wire-behavior
 # edits. This check re-verifies the hand-checked keystones against the in-tree submodule on
 # every run, so an ASF bump that invalidates one FAILS LOUDLY here instead of shipping a
@@ -31,13 +32,14 @@ $archiCs = Get-Content -Raw $archiCsPath
 # --- A1: Bot.OnFarmingStopped() calls ResetGamesPlayed() BEFORE the plugin event fires.
 # Our batch write happens inside OnBotFarmingStopped/Finished handlers; it only "lands
 # last" (CLAUDE.md tattoo 2) if ASF's own games-played write comes first.
-$m = [regex]::Match($botCs, 'internal async Task OnFarmingStopped\(\)\s*\{(?<body>[\s\S]*?)\n\t\}')
+# ASF 7 added a CancellationToken parameter, hence [^)]* in the signature.
+$m = [regex]::Match($botCs, 'internal async Task OnFarmingStopped\([^)]*\)\s*\{(?<body>[\s\S]*?)\n\t\}')
 
 if (-not $m.Success) {
     $fail += 'A1: could not locate Bot.OnFarmingStopped() - method moved or renamed'
 } else {
     $body = $m.Groups['body'].Value
-    $reset = $body.IndexOf('ResetGamesPlayed()')
+    $reset = $body.IndexOf('ResetGamesPlayed(')
     $evt = $body.IndexOf('OnBotFarmingStopped(')
 
     if (($reset -lt 0) -or ($evt -lt 0) -or ($reset -gt $evt)) {
@@ -47,12 +49,19 @@ if (-not $m.Success) {
 
 # --- A2: "nothing to farm" still signals plugins via Bot.OnFarmingFinished(false).
 # This is the went-idle event that triggers our batch assertion when there are no cards.
-$sf = [regex]::Match($farmerCs, 'internal async Task StartFarming\(\)\s*\{(?<body>[\s\S]*?)\n\t\}')
+# ASF 7 (upstream 42a791a73) moved the body into StartFarmingInternally behind the
+# FarmingInitializationSemaphore; StartFarming must still delegate to it.
+$sf = [regex]::Match($farmerCs, 'internal async Task StartFarming\([^)]*\)\s*\{(?<body>[\s\S]*?)\n\t\}')
+$sfi = [regex]::Match($farmerCs, 'private async Task StartFarmingInternally\([^)]*\)\s*\{(?<body>[\s\S]*?)\n\t\}')
 
 if (-not $sf.Success) {
     $fail += 'A2: could not locate CardsFarmer.StartFarming()'
-} elseif ($sf.Groups['body'].Value -notmatch 'OnFarmingFinished\(false\)') {
-    $fail += 'A2: StartFarming no longer fires OnFarmingFinished(false) on nothing-to-farm - we lose the went-idle signal'
+} elseif ($sf.Groups['body'].Value -notmatch 'StartFarmingInternally\(') {
+    $fail += 'A2: StartFarming no longer delegates to StartFarmingInternally - re-locate the nothing-to-farm paths'
+} elseif (-not $sfi.Success) {
+    $fail += 'A2: could not locate CardsFarmer.StartFarmingInternally()'
+} elseif (([regex]::Matches($sfi.Groups['body'].Value, 'OnFarmingFinished\(false')).Count -lt 2) {
+    $fail += 'A2: StartFarmingInternally no longer fires OnFarmingFinished(false) on both nothing-to-farm paths - we lose the went-idle signal'
 }
 
 # --- A3: Steam's concurrent-play cap is still 32 (we size and validate batches against it).
@@ -63,7 +72,7 @@ if ($archiCs -notmatch 'MaxGamesPlayedConcurrently\s*=\s*32') {
 # --- A4: ArchiHandler.PlayGames() body hash. Our handler REPLICATES this method's wire
 # behavior (clean-session custom-name workaround, dedupe, appid>0 filter, cap eviction).
 # ANY upstream edit to it deserves eyes: diff against the previous pin, port behavior
-# changes into AdvancedIdleHandler, then re-pin. Pinned against ASF 6.3.7.0.
+# changes into AdvancedIdleHandler, then re-pin. Pinned against ASF 7.0.0.12.
 $pg = [regex]::Match($archiCs, 'internal async Task PlayGames\([\s\S]*?\n\t\}')
 
 if (-not $pg.Success) {
@@ -71,8 +80,10 @@ if (-not $pg.Success) {
 } else {
     $text = $pg.Value -replace "`r", ''
     $sha = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($text))).Replace('-', '').ToLowerInvariant()
-    # Pinned 2026-07-09 against ASF 6.3.7.0 (bootstrap).
-    $pinned = '5fa1196faff1fbec524448a0b1f032bcb79617d664823adfa3ee8c96fbc3bb77'
+    # Re-pinned 2026-12-16 against ASF 7.0.0.12. Delta from the 6.3.7.0 pin: CancellationToken
+    # parameter + token on the clean-session Task.Delay (plumbing only), and the request now
+    # built with SteamKitProtobuf.Model (upstream db1d2d240) - ported into AdvancedIdleHandler.
+    $pinned = 'c6a02e6d88826f79065331fab9df450ef73ddad771a7e118a9767e9a863c7cec'
 
     if ($sha -ne $pinned) {
         $fail += "A4: ArchiHandler.PlayGames body changed upstream (sha256 $sha != pinned $pinned) - diff it, port any behavior change into AdvancedIdleHandler, then update the pin"

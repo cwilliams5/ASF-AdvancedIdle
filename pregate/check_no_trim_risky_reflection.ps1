@@ -35,6 +35,15 @@ foreach ($f in (@($tracked) + @($untracked))) {
     if ($content -match 'File\.(ReadAllText|WriteAllText|ReadAllLines|WriteAllLines|AppendAllText)\(') {
         $bad += "$($f): uses a sync File text API - trimmed ASF hosts ship only the *Async variants; bridge with .GetAwaiter().GetResult() at the call site"
     }
+
+    # SAME CLASS, caught at the ASF 7.0.0.12 port (2026-12-16) before it could fire live:
+    # SteamKit2 4.0 serializes through compile-time protobuf models, and ASF passes
+    # SteamKitProtobuf.Model to EVERY ClientMsgProtobuf it builds (upstream db1d2d240 "Fix
+    # new SK2 trimming warnings"). The model-less constructor falls back to the reflection
+    # type model, which nothing in ASF exercises, so the trimmer is free to strip it.
+    if ($content -match 'ClientMsgProtobuf<[^>]+>\s*\w*\s*=\s*new\(\s*EMsg\.\w+\s*\)') {
+        $bad += "$($f): builds a ClientMsgProtobuf without a protobuf model - pass SteamKitProtobuf.Model like ASF does; the reflection model may be trimmed away"
+    }
 }
 
 if ($bad.Count -gt 0) {

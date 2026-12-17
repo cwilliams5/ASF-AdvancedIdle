@@ -54,9 +54,9 @@ be invisible. Silence is not success.
 |---|---|---|
 | Rotation window elapsed | always | the product: fresh lowest-N batch |
 | Farming stopped/finished, logon | forced re-assert | ASF's `ResetGamesPlayed` just overwrote the session (upstream-notes); load-bearing |
-| Playing-session callback | only when the BLOCKED flag transitions | the callback echoes our own writes; with a custom name every assert is a 2-send clean-session dance, and reacting to echoes self-sustained a 2-second loop (2026-07-10) |
+| Playing-session callback | only when the BLOCKED flag transitions, or on the first callback of a session | the callback echoes our own writes; with a custom name every assert is a 2-send clean-session dance, and reacting to echoes self-sustained a 2-second loop (2026-07-10). The last-seen flag is forgotten on disconnect because ASF 7 runs `CheckOccupationStatus` (which may clear the session) on every session's first callback (upstream-notes "Session start") |
 | 5-minute heartbeat | only if `HeartbeatReassert` (default OFF) | speculative self-heal net; every observed firing was redundant, and with a custom name each send is friend-visible |
-| Any forced send | rate floor: max one per 30s | defense-in-depth so no undiscovered echo path can loop |
+| Any forced send | rate floor: max one per 30s; one inside the floor is DEFERRED to the floor's end, at most 3 deferred sends in a row | the floor is defense-in-depth so no undiscovered echo path can loop. Dropping instead of deferring left the session empty after ASF's clear bursts (2026-12-16: 68s live; ~15% of hours when replayed against five days of real clears, under 1% deferred). The streak cap keeps the floor a loop BREAKER: an echo of a deferred send past the cap is dropped, and only a real out-of-floor transition re-arms deferral |
 
 Re-asserts never reselect - selection runs only at rotation. Rotation is the recovery
 ceiling for hypothetical silent clobbers (default 120 min).
